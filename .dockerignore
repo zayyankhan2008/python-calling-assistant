@@ -1,0 +1,7 @@
+.git
+.env*
+*service-account*.json
+data/
+*.sqlite*
+__pycache__/
+.venv/

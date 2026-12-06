@@ -1,0 +1,37 @@
+services:
+  - type: web
+    name: python-calling-assistant
+    runtime: python
+    plan: starter
+    buildCommand: pip install -r requirements.txt
+    startCommand: python server.py
+    healthCheckPath: /health
+    disk:
+      name: call-inbox
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: HOST
+        value: 0.0.0.0
+      - key: DATABASE_PATH
+        value: /var/data/calls.sqlite
+      - key: OWNER_API_TOKEN
+        sync: false
+      - key: PUBLIC_ORIGIN
+        sync: false
+      - key: OWNER_PHONE
+        sync: false
+      - key: OWNER_PIN
+        sync: false
+      - key: EXOTEL_REGION
+        sync: false
+      - key: EXOTEL_SID
+        sync: false
+      - key: EXOTEL_API_KEY
+        sync: false
+      - key: EXOTEL_API_TOKEN
+        sync: false
+      - key: EXOTEL_CALLER_ID
+        sync: false
+      - key: OPENAI_API_KEY
+        sync: false
