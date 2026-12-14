@@ -35,3 +35,7 @@ services:
         sync: false
       - key: OPENAI_API_KEY
         sync: false
+      - key: ELEVENLABS_STATE_PATH
+        value: /var/data/elevenlabs-state.json
+      - key: BUSINESS_PROFILE_PATH
+        value: /var/data/business.json

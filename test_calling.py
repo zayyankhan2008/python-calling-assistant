@@ -1,16 +1,18 @@
 import base64
+import os
 import struct
 import time
 import unittest
 from datetime import datetime
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
+from aiohttp import ClientSession, web
 from aiohttp.test_utils import TestClient, TestServer
 
-from providers import format_reminder
+from providers import DialError, Exotel, format_reminder
 from server import create_app
 from settings import Settings, phone_number
-from storage import Store
+from storage import RequestConflict, Store
 from voice import Bridge, downsample, upsample
 
 
@@ -38,10 +40,12 @@ class StoreTests(unittest.TestCase):
 
     def test_outbound_stream_is_single_use(self):
         row, fresh = self.store.queue("blocker", "stable-id", {"question": "Continue?"})
-        repeat, fresh_again = self.store.queue("blocker", "stable-id", {})
+        repeat, fresh_again = self.store.queue("blocker", "stable-id", {"question": "Continue?"})
         self.assertTrue(fresh)
         self.assertFalse(fresh_again)
         self.assertEqual(row["id"], repeat["id"])
+        with self.assertRaises(RequestConflict):
+            self.store.queue("blocker", "stable-id", {"question": "Changed?"})
         self.store.attach_sid(row["id"], "known-sid")
         self.assertIsNone(self.store.open_call(row["stream_key"], "wrong-sid"))
         self.assertEqual(self.store.open_call(row["stream_key"], "known-sid")["state"], "connected")
@@ -58,6 +62,20 @@ class StoreTests(unittest.TestCase):
         self.assertIsNone(format_reminder(dict(event, start={"date": "2026-01-01"}), *args))
         self.assertEqual(phone_number("09000 000 001"), "+919000000001")
 
+    def test_invalid_phone_types_are_rejected(self):
+        for value in (123, {}, [], True):
+            self.assertIsNone(phone_number(value))
+
+    def test_blank_owner_name_uses_spoken_fallback(self):
+        with patch.dict(os.environ, {"OWNER_NAME": ""}, clear=True), patch("settings.load_dotenv"):
+            self.assertEqual(Settings.from_env().owner_name, Settings().owner_name)
+
+    def test_calendar_title_change_does_not_redial_the_same_event(self):
+        first, _ = self.store.queue("reminder", "same-event", {"title": "Original", "startsAt": "10:00 AM"})
+        repeated, fresh = self.store.queue("reminder", "same-event", {"title": "Changed", "startsAt": "10:00 AM"})
+        self.assertFalse(fresh)
+        self.assertEqual(first["id"], repeated["id"])
+
     def test_pcm_rates(self):
         data = struct.pack("<hhhh", 100, 100, 100, 100)
         self.assertEqual(len(upsample(data)), 3*len(data))
@@ -65,6 +83,24 @@ class StoreTests(unittest.TestCase):
 
 
 class IntegrationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_exotel_auth_and_redirect_handling(self):
+        requests = []
+        async def handler(request):
+            requests.append(request.headers.get("Authorization"))
+            if request.path.endswith("connect"):
+                await request.read()
+                raise web.HTTPFound("/unexpected")
+            return web.json_response({"Call": {"Status": "Ringing"}})
+        app = web.Application()
+        app.router.add_route("*", "/{path:.*}", handler)
+        async with TestServer(app) as server, ClientSession() as session:
+            provider = Exotel(session, Settings(exotel_key="key", exotel_token="token"))
+            provider.url = str(server.make_url("/Calls"))
+            self.assertEqual(await provider.state("one"), "ringing")
+            with self.assertRaises(DialError):
+                await provider.dial("stream")
+        self.assertEqual(requests, ["Basic " + base64.b64encode(b"key:token").decode()] * 2)
+
     async def test_pin_gate_and_explicit_result(self):
         store = Store(":memory:")
         self.addCleanup(store.db.close)
@@ -82,6 +118,15 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(bridge.apply_tool({"name": "save_reply", "arguments": '{"answer":"Go ahead"}'}))
         self.assertEqual(store.get(call["id"])["reply"], "Go ahead")
 
+    async def test_malformed_tool_arguments_do_not_end_the_call(self):
+        store = Store(":memory:")
+        self.addCleanup(store.db.close)
+        bridge = Bridge(AsyncMock(), AsyncMock(), store, Settings(),
+                        {"call_sid": "sid", "stream_sid": "stream"}, None, "+919000000001")
+        for arguments in ("{", "null", "[]", None, {}):
+            self.assertFalse(bridge.apply_tool({"name": "leave_message", "arguments": arguments}))
+        self.assertFalse(bridge.saved)
+
     async def test_http_auth_deduplication_and_inbound_gate(self):
         exotel = AsyncMock()
         exotel.dial.return_value = "outbound-sid"
@@ -98,6 +143,10 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
             one = await (await http.post("/api/blockers", json=payload, headers=headers)).json()
             two = await (await http.post("/api/blockers", json=payload, headers=headers)).json()
             self.assertEqual(one, two)
+            exotel.dial.assert_awaited_once()
+            changed = await http.post("/api/blockers", json=dict(payload, question="A different question"), headers=headers)
+            self.assertEqual(changed.status, 409)
+            self.assertIn("error", await changed.json())
             exotel.dial.assert_awaited_once()
             self.assertEqual((await http.get("/api/messages", headers=headers)).status, 404)
             route = "/exotel/route/"+config.inbound_secret

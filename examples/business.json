@@ -1,0 +1,28 @@
+{
+  "name": "Demo Business",
+  "description": "Sample information for testing. Replace this profile with answers approved by your customer before connecting their number.",
+  "address": "Ask the team for the confirmed address.",
+  "opening_hours": "Monday to Friday, 9 AM to 6 PM. Closed on weekends.",
+  "callback_policy": "The team reviews callback requests during business hours. A callback time requires staff confirmation.",
+  "services": [
+    {
+      "name": "Introductory visit",
+      "details": "The team can help arrange a visit. Leave a callback request with your preferred day and time.",
+      "price": "Contact the team for current pricing."
+    }
+  ],
+  "faqs": [
+    {
+      "question": "Can I speak to a person?",
+      "answer": "The assistant can try the staff number during staffed hours, or save a confirmed callback request."
+    }
+  ],
+  "staff_hours": {
+    "monday": [["09:00", "18:00"]],
+    "tuesday": [["09:00", "18:00"]],
+    "wednesday": [["09:00", "18:00"]],
+    "thursday": [["09:00", "18:00"]],
+    "friday": [["09:00", "18:00"]]
+  },
+  "closed_dates": []
+}

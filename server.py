@@ -10,8 +10,9 @@ from datetime import datetime, timezone
 from aiohttp import ClientError, ClientSession, ClientTimeout, web
 
 from providers import Calendar, DialError, Exotel
+from receptionist import Receptionist
 from settings import Settings, phone_number
-from storage import Store
+from storage import RequestConflict, Store
 from voice import voice_stream
 
 LOG = logging.getLogger(__name__)
@@ -38,6 +39,7 @@ class Service:
         self.config, self.store, self.http = config, store, http
         self.exotel = exotel or Exotel(http, config)
         self.calendar = calendar or Calendar(http, config)
+        self.receptionist = Receptionist(config, store)
         self.calendar_status = "pending" if config.calendar_ids and config.google_key else "unconfigured"
 
     async def dial(self, kind, key, details):
@@ -111,13 +113,26 @@ class Service:
         if request.method == "GET":
             if route == "settings" and owner:
                 return json_response({"outboundReady": self.config.outbound_ready, "inboundReady": self.config.inbound_ready,
-                    "calendarReady": self.calendar_status != "unconfigured", "calendarStatus": self.calendar_status})
+                    "calendarReady": self.calendar_status != "unconfigured", "calendarStatus": self.calendar_status,
+                    "elevenlabs": self.receptionist.status()})
             if route == "messages" and owner:
                 return json_response({"messages": self.store.messages()})
+            if route == "callbacks" and owner:
+                offset = request.query.get("offset", "0")
+                if not re.fullmatch(r"[0-9]{1,9}", offset):
+                    return json_response({"error": "offset must be a nonnegative integer"}, 400)
+                offset = int(offset)
+                rows = self.store.callbacks(offset)
+                return json_response({"callbacks": rows[:100], "nextOffset": offset + 100 if len(rows) > 100 else None})
+            if route == "conversations" and owner:
+                return json_response({"conversations": self.store.conversations()})
             if re.fullmatch(r"calls/[a-f0-9-]{36}", route):
                 row = self.store.get(route.split("/")[1])
                 if row and (owner or row["kind"] == "blocker"):
                     return json_response(call_status(row))
+        if owner and request.method == "POST" and re.fullmatch(r"callbacks/[a-f0-9-]{36}/resolve", route):
+            result = self.store.resolve_callback(route.split("/")[1])
+            return json_response(dict(result)) if result else json_response({"error": "Callback unavailable"}, 404)
         if request.method != "POST" or (route != "blockers" and not (route == "test-call" and owner)):
             return json_response({"error": "Route unavailable"}, 404)
         if not self.config.outbound_ready:
@@ -139,7 +154,10 @@ class Service:
             if not isinstance(value, str) or len(value.strip()) > limit or (name != "context" and not value.strip()):
                 return json_response({"error": "Invalid " + name}, 400)
             details[name] = value.strip()
-        return json_response(await self.dial("blocker", key, details))
+        try:
+            return json_response(await self.dial("blocker", key, details))
+        except RequestConflict as exc:
+            return json_response({"error": str(exc)}, 409)
 
 
 def create_app(config=None, *, exotel=None, calendar=None, schedule=True):
@@ -177,10 +195,18 @@ def create_app(config=None, *, exotel=None, calendar=None, schedule=True):
     async def voice(request):
         return await voice_stream(request, request.app[state])
 
+    async def elevenlabs_tool(request):
+        return await request.app[state].receptionist.tool(request)
+
+    async def elevenlabs_post_call(request):
+        return await request.app[state].receptionist.post_call(request)
+
     app.cleanup_ctx.append(lifecycle)
     app.router.add_get("/health", health)
     app.router.add_get("/exotel/route/{secret}", gate)
     app.router.add_get("/voice/{direction:in|out}", voice)
+    app.router.add_route("*", "/elevenlabs/tools/{tool}", elevenlabs_tool)
+    app.router.add_post("/elevenlabs/post-call", elevenlabs_post_call)
     app.router.add_route("*", "/api/{route:.+}", api)
     return app
 

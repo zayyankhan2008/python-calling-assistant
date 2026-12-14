@@ -1,4 +1,4 @@
-aiohttp>=3.13.3,<4
+aiohttp>=3.14.0,<4
 cryptography>=46.0.5,<51
 python-dotenv>=1.2.2,<2
 tzdata>=2025.2
