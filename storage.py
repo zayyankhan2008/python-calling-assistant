@@ -8,6 +8,10 @@ import uuid
 from pathlib import Path
 
 
+class RequestConflict(ValueError):
+    pass
+
+
 class Store:
     def __init__(self, path):
         if path != ":memory:":
@@ -28,6 +32,15 @@ class Store:
             CREATE TABLE IF NOT EXISTS messages (
                 sid TEXT PRIMARY KEY, caller TEXT, name TEXT, message TEXT, at REAL
             );
+            CREATE TABLE IF NOT EXISTS callbacks (
+                id TEXT PRIMARY KEY, conversation_id TEXT UNIQUE, name TEXT NOT NULL,
+                phone TEXT NOT NULL, reason TEXT NOT NULL, state TEXT NOT NULL,
+                created REAL NOT NULL, updated REAL NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS conversations (
+                conversation_id TEXT, event_type TEXT, agent_id TEXT, summary TEXT,
+                status TEXT, at REAL, PRIMARY KEY(conversation_id, event_type)
+            );
         """)
 
     def queue(self, kind, key, details):
@@ -38,6 +51,8 @@ class Store:
                 VALUES (?, ?, ?, ?, ?, ?, ?, 'dialing') ON CONFLICT(kind, request_key) DO NOTHING
             """, (call_id, kind, key, json.dumps(details), secrets.token_hex(24), now, now+300)).rowcount
             row = self.db.execute("SELECT * FROM calls WHERE kind=? AND request_key=?", (kind, key)).fetchone()
+            if kind != "reminder" and json.loads(row["details"]) != details:
+                raise RequestConflict("This request key was already used with different details")
         return row, bool(new)
 
     def get(self, call_id):
@@ -99,3 +114,36 @@ class Store:
     def messages(self):
         return [dict(row) for row in self.db.execute(
             "SELECT caller,name,message,at FROM messages ORDER BY at DESC LIMIT 50")]
+
+    def save_callback(self, conversation_id, name, phone, reason):
+        now = time.time()
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            previous = self.db.execute("SELECT * FROM callbacks WHERE conversation_id=?", (conversation_id,)).fetchone()
+            if previous and previous["state"] == "resolved":
+                if (previous["name"], previous["phone"], previous["reason"]) != (name, phone, reason):
+                    raise RequestConflict("This callback was already handled by staff")
+                return dict(previous)
+            self.db.execute("""INSERT INTO callbacks VALUES (?,?,?,?,?,'open',?,?)
+                ON CONFLICT(conversation_id) DO UPDATE SET
+                name=excluded.name, phone=excluded.phone, reason=excluded.reason, updated=excluded.updated
+            """, (str(uuid.uuid4()), conversation_id, name, phone, reason, now, now))
+            return dict(self.db.execute("SELECT * FROM callbacks WHERE conversation_id=?", (conversation_id,)).fetchone())
+
+    def callbacks(self, offset=0):
+        return [dict(row) for row in self.db.execute(
+            "SELECT * FROM callbacks ORDER BY created DESC, id DESC LIMIT 101 OFFSET ?", (offset,))]
+
+    def resolve_callback(self, callback_id):
+        with self.db:
+            return self.db.execute("""UPDATE callbacks SET state='resolved', updated=?
+                WHERE id=? RETURNING id,state""", (time.time(), callback_id)).fetchone()
+
+    def record_conversation(self, conversation_id, event_type, agent_id, summary, status, at):
+        with self.db:
+            return bool(self.db.execute("INSERT OR IGNORE INTO conversations VALUES (?,?,?,?,?,?)",
+                (conversation_id, event_type, agent_id, summary, status, at)).rowcount)
+
+    def conversations(self):
+        return [dict(row) for row in self.db.execute(
+            "SELECT * FROM conversations ORDER BY at DESC LIMIT 100")]

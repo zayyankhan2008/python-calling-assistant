@@ -7,7 +7,7 @@ from pathlib import Path
 from urllib.parse import quote, urlencode
 from zoneinfo import ZoneInfo
 
-from aiohttp import BasicAuth, FormData
+from aiohttp import FormData, encode_basic_auth
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding
 
@@ -22,7 +22,8 @@ class Exotel:
         self.session, self.config = session, config
         host = "api.in.exotel.com" if config.exotel_region == "in" else "api.exotel.com"
         self.url = f"https://{host}/v1/Accounts/{quote(config.exotel_sid, safe='')}/Calls"
-        self.auth = BasicAuth(config.exotel_key, config.exotel_token)
+        self.headers = {"Authorization": encode_basic_auth(config.exotel_key, config.exotel_token),
+                        "Accept": "application/json"}
 
     async def dial(self, stream_key):
         query = urlencode({"key": stream_key, "sample-rate": 8000})
@@ -34,16 +35,16 @@ class Exotel:
             "Record": "false", "TimeLimit": "150",
         }.items():
             form.add_field(key, value)
-        async with self.session.post(self.url + "/connect", data=form, auth=self.auth,
-                                     headers={"Accept": "application/json"}, allow_redirects=False) as res:
-            if not res.ok:
+        async with self.session.post(self.url + "/connect", data=form,
+                                     headers=self.headers, allow_redirects=False) as res:
+            if not 200 <= res.status < 300:
                 raise DialError(res.status)
             return (await res.json(content_type=None))["Call"]["Sid"]
 
     async def state(self, sid):
         async with self.session.get(self.url + "/" + quote(sid, safe="") + ".json",
-                                    auth=self.auth, allow_redirects=False) as res:
-            if not res.ok:
+                                    headers=self.headers, allow_redirects=False) as res:
+            if not 200 <= res.status < 300:
                 return None
             return (await res.json(content_type=None)).get("Call", {}).get("Status", "").lower()
 

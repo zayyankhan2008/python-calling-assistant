@@ -1,0 +1,27 @@
+services:
+  - type: web
+    name: elevenlabs-receptionist
+    runtime: python
+    plan: starter
+    buildCommand: python -m pip install -r requirements.txt
+    startCommand: python server.py
+    healthCheckPath: /health
+    disk:
+      name: reception
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: HOST
+        value: 0.0.0.0
+      - key: ENABLE_ELEVENLABS
+        value: "true"
+      - key: DATABASE_PATH
+        value: /var/data/calls.sqlite
+      - key: BUSINESS_PROFILE_PATH
+        value: /etc/secrets/business.json
+      - key: ELEVENLABS_STATE_PATH
+        value: /var/data/elevenlabs-state.json
+      - key: OWNER_API_TOKEN
+        sync: false
+      - key: ELEVENLABS_TOOL_TOKEN
+        sync: false

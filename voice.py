@@ -102,7 +102,10 @@ class Bridge:
     def apply_tool(self, tool):
         if self.saved:
             return False
-        args = json.loads(tool.get("arguments", "{}"))
+        try:
+            args = json.loads(tool.get("arguments", "{}"))
+        except (TypeError, ValueError):
+            return False
         if not isinstance(args, dict):
             return False
         def field(name, length):
